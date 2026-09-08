@@ -109,10 +109,12 @@ type Decision struct {
 //  3. otherwise denied. Absence of a grant is a denial, never a default-open.
 //
 // Field lists from several allowing grants are unioned: holding two roles gives you the
-// wider view, which is what "roles add up" means everywhere else.
+// wider view, which is what "roles add up" means everywhere else. Scopes follow the same
+// direction: an unscoped grant wins over the scoped ones beside it.
 func fold(grants []Grant) Decision {
 	decision := Decision{}
 	unrestricted := false
+	unscoped := false
 	fieldSet := map[string]struct{}{}
 
 	for _, g := range grants {
@@ -126,7 +128,12 @@ func fold(grants []Grant) Decision {
 			continue
 		}
 		decision.Allowed = true
-		if g.Scope != nil {
+		// An empty map counts as unscoped for the same reason an empty field list counts
+		// as unrestricted: a scope narrows by its keys, and a scope with none narrows
+		// nothing.
+		if len(g.Scope) == 0 {
+			unscoped = true
+		} else {
 			decision.Scopes = append(decision.Scopes, g.Scope)
 		}
 		if len(g.Fields) == 0 {
@@ -140,6 +147,14 @@ func fold(grants []Grant) Decision {
 			}
 			fieldSet[f] = struct{}{}
 		}
+	}
+
+	// One unscoped grant drops the narrower scopes beside it. Keeping them would report
+	// "only company 12" for a user who also holds a role over everything, and the caller
+	// reads that list as the whole of their access: adding a role must never take access
+	// away. Nil here is what Scopes documents as unrestricted.
+	if unscoped {
+		decision.Scopes = nil
 	}
 
 	if !decision.Allowed || unrestricted {

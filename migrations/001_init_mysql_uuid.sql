@@ -105,6 +105,11 @@ CREATE TABLE IF NOT EXISTS grantz_role_permissions (
 -- back to the caller and does NOT interpret it, because "does this record belong to
 -- that scope" is domain knowledge. Keeping the comparison out of the kit is what stops
 -- it from growing a query builder.
+--
+-- The key is (user_id, role_id), so one assignment carries one scope. A role held over
+-- two tenants is one row naming both, e.g. {"project_ids": [1, 2]}. An assignment with
+-- no scope is unrestricted, and hides any narrower scope the same user holds for the
+-- same permission.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS grantz_user_roles (
     user_id    char(36) NOT NULL,

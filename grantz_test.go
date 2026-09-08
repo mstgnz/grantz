@@ -223,6 +223,49 @@ func TestScopesAreReturnedNotInterpreted(t *testing.T) {
 	}
 }
 
+// TestUnscopedGrantClearsTheScopes: holding a role over everything plus a role over one
+// company must not read as "only that company". The caller takes the scope list as the
+// whole of the user's access, so leaving the narrow one in place turns a second role into
+// a restriction, which is the opposite of how roles add up here.
+func TestUnscopedGrantClearsTheScopes(t *testing.T) {
+	store := &fakeStore{grants: map[int64][]Grant{
+		1: {
+			{Key: "invoices.select", Effect: EffectAllow, Scope: map[string]any{"company_id": 12}, FromRole: true},
+			{Key: "invoices.select", Effect: EffectAllow, FromRole: true},
+		},
+	}}
+	a := newTestAuthorizer(t, store)
+
+	scopes, err := a.Scopes(context.Background(), 1, "invoices.select")
+	if err != nil {
+		t.Fatalf("Scopes: %v", err)
+	}
+	if scopes != nil {
+		t.Fatalf("scopes = %v, want nil: an unscoped role is unrestricted", scopes)
+	}
+}
+
+// TestEmptyScopeIsUnscoped: a scope column written as '{}' narrows by no key at all, so
+// it means the same as NULL. Treating it as a scope would let an empty map silently
+// shrink what the caller sees, and an administrator cannot tell the two apart.
+func TestEmptyScopeIsUnscoped(t *testing.T) {
+	store := &fakeStore{grants: map[int64][]Grant{
+		1: {
+			{Key: "invoices.select", Effect: EffectAllow, Scope: map[string]any{"company_id": 12}, FromRole: true},
+			{Key: "invoices.select", Effect: EffectAllow, Scope: map[string]any{}, FromRole: true},
+		},
+	}}
+	a := newTestAuthorizer(t, store)
+
+	scopes, err := a.Scopes(context.Background(), 1, "invoices.select")
+	if err != nil {
+		t.Fatalf("Scopes: %v", err)
+	}
+	if scopes != nil {
+		t.Fatalf("scopes = %v, want nil: an empty scope narrows nothing", scopes)
+	}
+}
+
 // TestSuperuserBypassesTheStore: the escape hatch must not need a database round trip,
 // and must not be reachable by accident (it is nil unless configured).
 func TestSuperuserBypassesTheStore(t *testing.T) {

@@ -218,6 +218,27 @@ scope is domain knowledge, and putting that comparison in the library is how a p
 kit turns into a query builder. Several scopes come back separately because whether they
 union or intersect depends on what they mean.
 
+**One role assignment carries one scope.** `grantz_user_roles` is keyed on
+`(user_id, role_id)`, so the same role cannot be granted twice to the same person with
+two different scopes. A user who is a `project_writer` on two projects is one row whose
+scope names both:
+
+```json
+{ "project_ids": [1, 2] }
+```
+
+The kit does not read the map, so the shape is yours. The suggested convention is a
+plural key holding a list, because a scope that starts as `{"company_id": 12}` is the one
+that later has to describe two companies, and a singular key leaves nowhere to put the
+second. Whatever you pick, the code that compares a record against the scope is the same
+code that wrote it.
+
+**An unscoped grant clears the scopes.** Hold a role over everything and a role over one
+company, and `Scopes` returns `nil`, not `[{"company_id": 12}]`. The caller reads that
+list as the whole of the user's access, so returning only the narrow scope would turn a
+second role into a restriction. Same rule as field lists: adding a role never takes
+access away. A scope written as `{}` narrows by no key and counts as unscoped too.
+
 ## Feeding a UI
 
 ```go

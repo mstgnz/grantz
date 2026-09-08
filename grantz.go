@@ -206,9 +206,18 @@ func (a *AuthorizerOf[T]) Fields(ctx context.Context, userID T, key string) ([]s
 
 // Scopes returns the scopes attached to the roles that granted this permission.
 //
-// Nil means the permission was granted without a scope, i.e. unrestricted. More than one
-// entry means several roles granted it with different scopes; the caller decides how to
-// combine them, because whether two scopes union or intersect depends on what they mean.
+// Nil means the permission was granted without a scope, i.e. unrestricted. That includes
+// the mixed case: one unscoped role makes this nil even when another role granted the
+// same key with a scope, because the user does hold the wider access and reporting only
+// the narrow scope would hide it.
+//
+// More than one entry means several roles granted it with different scopes, and none of
+// them was unscoped; the caller decides how to combine them, because whether two scopes
+// union or intersect depends on what they mean.
+//
+// A single role assignment carries a single scope: grantz_user_roles is keyed on
+// (user_id, role_id). Granting one role over two tenants is one row whose scope names
+// both, e.g. {"project_ids": [1, 2]}. The kit never reads the map either way.
 func (a *AuthorizerOf[T]) Scopes(ctx context.Context, userID T, key string) ([]map[string]any, error) {
 	decision, err := a.Decide(ctx, userID, key)
 	if err != nil {
