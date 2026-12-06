@@ -53,7 +53,7 @@ func TestMiddlewareBlocksAndPasses(t *testing.T) {
 	t.Run("allowed user reaches the handler", func(t *testing.T) {
 		handlerRan = false
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/x", nil).WithContext(withUser(7))
+		req := httptest.NewRequestWithContext(withUser(7), http.MethodPost, "/x", nil)
 
 		handler.ServeHTTP(rec, req)
 
@@ -68,7 +68,7 @@ func TestMiddlewareBlocksAndPasses(t *testing.T) {
 	t.Run("user without the permission is stopped before the handler", func(t *testing.T) {
 		handlerRan = false
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/x", nil).WithContext(withUser(8))
+		req := httptest.NewRequestWithContext(withUser(8), http.MethodPost, "/x", nil)
 
 		handler.ServeHTTP(rec, req)
 
@@ -92,7 +92,7 @@ func TestMiddlewareSeparates401From403(t *testing.T) {
 	))
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil))
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401 for a request with no user", rec.Code)
@@ -115,7 +115,7 @@ func TestMiddlewareUsesTheErrorWriter(t *testing.T) {
 	))
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(withUser(1))
+	req := httptest.NewRequestWithContext(withUser(1), http.MethodGet, "/x", nil)
 	handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusTeapot {
@@ -142,7 +142,7 @@ func TestMiddlewareDeniesOnStoreFailure(t *testing.T) {
 	))
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(withUser(1))
+	req := httptest.NewRequestWithContext(withUser(1), http.MethodGet, "/x", nil)
 	handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusForbidden {

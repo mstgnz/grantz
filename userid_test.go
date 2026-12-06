@@ -2,6 +2,7 @@ package grantz
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -92,7 +93,7 @@ func TestUUIDUserIDResolvesLikeInt64(t *testing.T) {
 	if err := a.RequireCtx(context.WithValue(ctx, uuidCtxKey{}, alice), "invoices.cancel"); err != nil {
 		t.Fatalf("RequireCtx: %v", err)
 	}
-	if err := a.RequireCtx(ctx, "invoices.cancel"); err != ErrNoUser {
+	if err := a.RequireCtx(ctx, "invoices.cancel"); !errors.Is(err, ErrNoUser) {
 		t.Fatalf("missing user: got %v, want ErrNoUser", err)
 	}
 }

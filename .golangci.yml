@@ -1,0 +1,43 @@
+version: "2"
+
+# The set is listed rather than left at the default, and the Makefile pins the version, so
+# a linter release cannot turn the gate red without a change in this repository.
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - gosec
+    - govet
+    - ineffassign
+    - noctx
+    - staticcheck
+    - unused
+
+  settings:
+    errcheck:
+      # database/sql closes the rows itself once Next returns false, and Err then holds
+      # anything Close would report. The store checks Err after every loop.
+      exclude-functions:
+        - (*database/sql.Rows).Close
+    staticcheck:
+      # QF and ST are style rewrites. QF1011 would drop the explicit types that are the
+      # whole assertion in TestInt64APIIsTheAliasNotAFork.
+      checks:
+        - all
+        - -QF*
+        - -ST*
+
+  exclusions:
+    rules:
+      # The tests read the schema files by constant paths, not by input.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: G304
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

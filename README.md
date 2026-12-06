@@ -336,13 +336,20 @@ Each of those has a test named after it.
 
 ```bash
 make test              # unit tests, no database needed
-make check             # what CI's first job runs: gofmt, vet, race, dependency check
 
 make db-up             # Postgres and MySQL, on ports 5433 and 3307
-make test-integration  # the SQL suite against both
+make check             # CI's main gate: gofmt, vet, golangci-lint, dependency check, and
+                       # coverage over the unit tests plus the SQL suite, held to .coverage-floor
+make vuln              # govulncheck, the SQL suite's drivers included
+make test-integration  # the SQL suite alone, against both
 make test-mysql        # or one of them
 make db-down
 ```
+
+golangci-lint and govulncheck run at the versions pinned in the Makefile, through
+`go run`, so you need nothing installed and neither tool reaches `go.mod`. Coverage counts
+the library's two packages with the unit and integration profiles merged; the floor only
+ever rises, and CI fails a change that lowers it.
 
 `make help` lists the rest. Nothing needs make; it is a thin wrapper so that what CI runs
 and what you run cannot drift, and the pipeline calls the same targets. Without it:
@@ -357,7 +364,10 @@ GRANTZ_TEST_MYSQL_DSN="grantz:grantz@tcp(localhost:3307)/grantz" \
   go test -tags=integration ./...
 ```
 
-Each engine skips when its own DSN is unset, so running one container is fine.
+Each engine skips when its own DSN is unset, so running one container is fine. Point the
+DSNs only at throwaway databases: the suite drops and recreates the grantz tables, and it
+refuses a database that holds any other table. The Makefile takes them from its command
+line only, never from your environment.
 
 The SQL suite is a separate module under `sqlstore/integration`, so the drivers it needs
 never reach this module's `go.mod` and therefore never reach yours. CI enforces that with

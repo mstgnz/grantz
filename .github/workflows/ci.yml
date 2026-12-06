@@ -6,35 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-
-      # Every step below is a Makefile target, so what runs here is what a contributor
-      # runs locally. Spelling the commands out in both places is how the two quietly
-      # diverge and a green `make check` stops meaning a green pipeline.
-      - name: Verify formatting
-        run: make fmt-check
-
-      - name: Vet
-        run: make vet
-
-      - name: Test and coverage
-        run: make cover
-
-      # The module must require nothing. This is not cosmetic: a require line here is
-      # forced onto every consumer through minimal version selection, so a test-only
-      # driver would silently upgrade the driver of a project that already used it.
-      # That is why the integration suite lives in its own module.
-      - name: No dependencies
-        run: make deps-check
-
-  integration:
+  check:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -71,15 +43,33 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27"
+          # The library has no go.sum. The integration module's and the tool versions
+          # pinned in the Makefile are what the cached builds depend on.
+          cache-dependency-path: |
+            sqlstore/integration/go.sum
+            Makefile
 
-      # Its own module, so the drivers it needs never reach the library's go.mod. Both
-      # engines in one run: the suite is written once and asserts the same behaviour on
-      # each, which is the only way a second dialect stays a dialect.
+      # Every step is a Makefile target or a script in the repository, so what runs here is
+      # what a contributor runs locally. Spelling the commands out in both places is how the
+      # two quietly diverge and a green `make check` stops meaning a green pipeline.
       #
-      # Same make target a contributor runs, with the DSNs pointed at these services
-      # rather than at the ports docker-compose uses.
-      - name: Run the SQL suite against a real Postgres and a real MySQL
+      # `make check` is format, vet, lint, the no-dependencies check, and coverage over the
+      # unit tests plus the SQL suite against both engines, held to .coverage-floor. The
+      # module must require nothing: a require line is forced onto every consumer through
+      # minimal version selection, which is why the SQL suite and its drivers live in their
+      # own module. The DSNs point at these services rather than at the compose ports.
+      - name: Format, vet, lint, no dependencies, coverage floor
         run: |
-          make test-integration \
+          make check \
             POSTGRES_DSN='postgres://grantz:grantz@localhost:5432/grantz?sslmode=disable' \
             MYSQL_DSN='grantz:grantz@tcp(127.0.0.1:3306)/grantz'
+
+      # The floor rises with the coverage and is never lowered. It needs the base commit,
+      # so it lives here rather than in make.
+      - name: The coverage floor was not lowered
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: ./scripts/coverage-floor-not-lowered.sh "$BASE"
+
+      - name: Known vulnerabilities
+        run: make vuln

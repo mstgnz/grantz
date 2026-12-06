@@ -23,7 +23,9 @@
 //	GRANTZ_TEST_MYSQL_DSN="grantz:grantz@tcp(localhost:3307)/grantz" \
 //	  go test -tags=integration ./sqlstore/integration/
 //
-// Each engine skips when its own DSN is unset, so running one of them is fine.
+// Each engine skips when its own DSN is unset, so running one of them is fine. Both DSNs
+// must name throwaway databases: the suite drops and recreates the grantz tables, and it
+// refuses a database that holds any other table.
 package integration
 
 import (
@@ -64,6 +66,10 @@ type engine struct {
 	// spelling.
 	setSessionZone string
 
+	// listTables names every table in the database the DSN points at. Postgres reads
+	// pg_tables: information_schema hides the tables the user holds no grant on.
+	listTables string
+
 	newStore        func(*sql.DB) *sqlstore.Store
 	newUUIDStore    func(*sql.DB) *sqlstore.StoreOf[uuid.UUID]
 	newStdUUIDStore func(*sql.DB) *sqlstore.StoreOf[stduuid.UUID]
@@ -78,6 +84,7 @@ var postgres = engine{
 	keyColumn:       "key",
 	placeholder:     func(n int) string { return fmt.Sprintf("$%d", n) },
 	setSessionZone:  "SET TIME ZONE INTERVAL '+05:00' HOUR TO MINUTE",
+	listTables:      `SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`,
 	newStore:        sqlstore.New,
 	newUUIDStore:    sqlstore.NewOf[uuid.UUID],
 	newStdUUIDStore: sqlstore.NewOf[stduuid.UUID],
@@ -92,6 +99,7 @@ var mysql = engine{
 	keyColumn:       "`key`",
 	placeholder:     func(int) string { return "?" },
 	setSessionZone:  "SET time_zone = '+05:00'",
+	listTables:      `SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()`,
 	newStore:        sqlstore.NewMySQL,
 	newUUIDStore:    sqlstore.NewMySQLOf[uuid.UUID],
 	newStdUUIDStore: sqlstore.NewMySQLOf[stduuid.UUID],
@@ -115,6 +123,7 @@ func runSuite(t *testing.T, e engine) {
 	})
 	t.Run("RoleIDIsGenerated", func(t *testing.T) { testRoleIDIsGenerated(t, e) })
 	t.Run("CreatedAtIsUTCWhateverTheSessionZone", func(t *testing.T) { testCreatedAtIsUTC(t, e) })
+	t.Run("RefusesADatabaseWithOtherTables", func(t *testing.T) { testRefusesADatabaseWithOtherTables(t, e) })
 }
 
 func testDB(t *testing.T, e engine) *sql.DB { return schemaDB(t, e, e.schema) }
@@ -134,13 +143,52 @@ func schemaDB(t *testing.T, e engine, migration string) *sql.DB {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if err := db.Ping(); err != nil {
+	if err := db.PingContext(t.Context()); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
+	// The DSN is not printed: it may carry a password.
+	foreign, err := foreignTables(t.Context(), db, e)
+	if err != nil {
+		t.Fatalf("check for a throwaway database: %v", err)
+	}
+	if len(foreign) > 0 {
+		t.Fatalf("%s points at a database with tables the suite did not create (%s); the suite drops and recreates the grantz tables, so give it a throwaway database",
+			e.dsnEnv, strings.Join(foreign, ", "))
+	}
+
 	applySchema(t, db, migration)
 	return db
+}
+
+// suiteTablePrefix names the only tables the suite expects to find, because applySchema
+// drops and recreates them. Anything else means the DSN points at a database that is not
+// a throwaway one.
+const suiteTablePrefix = "grantz_"
+
+// foreignTables lists the tables in db that the suite did not create.
+func foreignTables(ctx context.Context, db *sql.DB, e engine) ([]string, error) {
+	rows, err := db.QueryContext(ctx, e.listTables)
+	if err != nil {
+		return nil, fmt.Errorf("list tables: %w", err)
+	}
+	defer rows.Close()
+
+	var foreign []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan table name: %w", err)
+		}
+		if !strings.HasPrefix(name, suiteTablePrefix) {
+			foreign = append(foreign, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list tables: %w", err)
+	}
+	return foreign, nil
 }
 
 // applySchema drops the tables before creating them, rather than truncating.
@@ -161,13 +209,13 @@ func applySchema(t *testing.T, db *sql.DB, migration string) {
 		"grantz_roles",
 		"grantz_permissions",
 	} {
-		if _, err := db.Exec("DROP TABLE IF EXISTS " + table); err != nil {
+		if _, err := db.ExecContext(t.Context(), "DROP TABLE IF EXISTS "+table); err != nil {
 			t.Fatalf("drop %s: %v", table, err)
 		}
 	}
 
 	for _, stmt := range statements(t, migration) {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatalf("apply schema %s: %v\n%s", migration, err, stmt)
 		}
 	}
@@ -209,7 +257,7 @@ func statements(t *testing.T, path string) []string {
 func seed(t *testing.T, db *sql.DB, stmts ...string) {
 	t.Helper()
 	for _, s := range stmts {
-		if _, err := db.Exec(s); err != nil {
+		if _, err := db.ExecContext(t.Context(), s); err != nil {
 			t.Fatalf("seed %q: %v", s, err)
 		}
 	}
@@ -350,7 +398,7 @@ func testSyncUpsertsAndReportsOrphans(t *testing.T, e engine) {
 	}
 
 	var description string
-	if err := db.QueryRow(
+	if err := db.QueryRowContext(t.Context(),
 		fmt.Sprintf(`SELECT description FROM grantz_permissions WHERE %s = 'invoices.create'`, e.keyColumn),
 	).Scan(&description); err != nil {
 		t.Fatalf("read description: %v", err)
@@ -360,7 +408,7 @@ func testSyncUpsertsAndReportsOrphans(t *testing.T, e engine) {
 	}
 
 	var stillThere int
-	if err := db.QueryRow(
+	if err := db.QueryRowContext(t.Context(),
 		fmt.Sprintf(`SELECT count(*) FROM grantz_permissions WHERE %s = 'invoices.cancel'`, e.keyColumn),
 	).Scan(&stillThere); err != nil {
 		t.Fatalf("count orphan: %v", err)
@@ -395,13 +443,13 @@ func testUUIDUserID[T interface {
 		   (1, 'invoices.create'),
 		   (1, 'invoices.cancel')`,
 	)
-	if _, err := db.Exec(
+	if _, err := db.ExecContext(t.Context(),
 		fmt.Sprintf(`INSERT INTO grantz_user_roles (user_id, role_id) VALUES (%s, 1)`, e.placeholder(1)),
 		clerk.String(),
 	); err != nil {
 		t.Fatalf("seed user role: %v", err)
 	}
-	if _, err := db.Exec(
+	if _, err := db.ExecContext(t.Context(),
 		fmt.Sprintf(`INSERT INTO grantz_user_permissions (user_id, permission_key, effect) VALUES (%s, 'invoices.cancel', 'deny')`, e.placeholder(1)),
 		clerk.String(),
 	); err != nil {
@@ -445,7 +493,7 @@ func testRoleIDIsGenerated(t *testing.T, e engine) {
 
 	var first, second int64
 	for key, id := range map[string]*int64{"first": &first, "second": &second} {
-		if err := db.QueryRow(
+		if err := db.QueryRowContext(t.Context(),
 			fmt.Sprintf(`SELECT id FROM grantz_roles WHERE %s = %s`, e.keyColumn, e.placeholder(1)), key,
 		).Scan(id); err != nil {
 			t.Fatalf("read id of %s: %v", key, err)
@@ -491,6 +539,39 @@ func testCreatedAtIsUTC(t *testing.T, e engine) {
 	created := asUTC(t, raw)
 	if drift := time.Since(created); drift < -2*time.Minute || drift > 2*time.Minute {
 		t.Fatalf("created_at is %s, %s away from now; the default is not UTC", created, drift.Round(time.Minute))
+	}
+}
+
+// testRefusesADatabaseWithOtherTables: schemaDB is all that stands between applySchema's
+// DROP TABLE and a real database. A table the suite did not create has to be named, and the
+// suite's own tables never are.
+func testRefusesADatabaseWithOtherTables(t *testing.T, e engine) {
+	db := testDB(t, e)
+	const probe = "suite_guard_probe"
+
+	// Registered after schemaDB's Close, so it runs first. t.Context is done by then.
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+probe); err != nil {
+			t.Errorf("drop %s: %v", probe, err)
+		}
+	})
+
+	seed(t, db, "CREATE TABLE "+probe+" (id int)")
+	foreign, err := foreignTables(t.Context(), db, e)
+	if err != nil {
+		t.Fatalf("foreignTables: %v", err)
+	}
+	if len(foreign) != 1 || foreign[0] != probe {
+		t.Fatalf("foreign tables = %v, want [%s]", foreign, probe)
+	}
+
+	seed(t, db, "DROP TABLE "+probe)
+	foreign, err = foreignTables(t.Context(), db, e)
+	if err != nil {
+		t.Fatalf("foreignTables after the drop: %v", err)
+	}
+	if len(foreign) != 0 {
+		t.Fatalf("foreign tables = %v with only the grantz tables left, want none", foreign)
 	}
 }
 

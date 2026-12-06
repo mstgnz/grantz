@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/mstgnz/grantz"
 )
@@ -113,8 +114,20 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"permissions": keys})
 	})
 
+	// Spelled out for the timeouts: http.ListenAndServe has none, so a client that sends
+	// its headers a byte at a time holds the connection open for as long as it likes.
+	srv := &http.Server{
+		Addr:              ":8080",
+		Handler:           authenticate(mux),
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
+	}
+
 	log.Println("listening on :8080")
-	log.Fatal(http.ListenAndServe(":8080", authenticate(mux)))
+	log.Fatal(srv.ListenAndServe())
 }
 
 func cancelInvoice(w http.ResponseWriter, r *http.Request) {

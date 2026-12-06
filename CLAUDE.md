@@ -40,14 +40,23 @@ it is exempt from the documentation standard: `README.md` is the user documentat
   it.
 - The `go` line in both `go.mod` files, CI's `setup-go` and the compose demo image carry the
   same Go release and move together.
+- Coverage over `grantz` and `sqlstore`, unit tests and the SQL suite merged, never falls
+  under `.coverage-floor`, and the floor never lowers (CI checks both).
+- golangci-lint and govulncheck run at the versions pinned in the `Makefile`, through
+  `go run`, so neither enters `go.mod`. govulncheck scans the SQL suite as its test binary
+  (`-mode binary`): source mode does not see the drivers its test files import.
+- The SQL suite refuses a database that holds any table not named `grantz_*`
+  (`RefusesADatabaseWithOtherTables`), and the Makefile DSNs take no value from the
+  environment, because the suite drops tables.
 
 ## Commands
 
-- Check before every commit: `make check` (gofmt, vet, unit tests with `-race`, no
-  dependencies).
-- The SQL suite: `make db-up`, then `make test-integration` (or `make ci` for both); one
-  engine with `make test-postgres` or `make test-mysql`. DSNs are overridable, see `Makefile`.
-- Coverage: `make cover`. The demo server: `make demo`.
+- Check before every commit: `make db-up`, then `make check` (gofmt, vet, golangci-lint, no
+  dependencies, and the coverage floor over the unit tests plus the SQL suite on both
+  engines). `make vuln` runs govulncheck; `make ci` is both.
+- The SQL suite alone: `make test-integration`; one engine with `make test-postgres` or
+  `make test-mysql`. DSNs are overridable on the make command line, see `Makefile`.
+- Unit coverage in a browser, no database: `make cover-html`. The demo server: `make demo`.
 
 ## Status
 
