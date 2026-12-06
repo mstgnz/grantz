@@ -77,6 +77,10 @@ func NewMySQLOf[T comparable](db *sql.DB) *StoreOf[T] {
 // Inactive roles are filtered here rather than in the authorizer: deactivating a role is
 // how an administrator suspends access, and it has to take effect without every caller
 // remembering to check.
+//
+// Each key is the catalogue's spelling, joined from grantz_permissions, and an effect other
+// than allow or deny is an error: a database that compares strings without case let other
+// spellings into the child tables, and the authorizer matches keys exactly.
 func (s *StoreOf[T]) LoadUserGrants(ctx context.Context, userID T) ([]grantz.Grant, error) {
 	arg := userIDArg(userID)
 
@@ -106,6 +110,10 @@ func (s *StoreOf[T]) LoadUserGrants(ctx context.Context, userID T) ([]grantz.Gra
 			return nil, fmt.Errorf("grantz/sqlstore: scan grant: %w", err)
 		}
 
+		eff, err := decodeEffect(effect)
+		if err != nil {
+			return nil, fmt.Errorf("grantz/sqlstore: permission %q: %w", key, err)
+		}
 		fields, err := decodeFields(fieldsBs)
 		if err != nil {
 			return nil, fmt.Errorf("grantz/sqlstore: permission %q: %w", key, err)
@@ -117,7 +125,7 @@ func (s *StoreOf[T]) LoadUserGrants(ctx context.Context, userID T) ([]grantz.Gra
 
 		grants = append(grants, grantz.Grant{
 			Key:      key,
-			Effect:   grantz.Effect(effect),
+			Effect:   eff,
 			Fields:   fields,
 			Scope:    scope,
 			FromRole: fromRole,
@@ -209,6 +217,19 @@ func decodeFields(raw []byte) ([]string, error) {
 		return nil, fmt.Errorf("invalid fields json: %w", err)
 	}
 	return payload.Allow, nil
+}
+
+// decodeEffect takes the two spellings the schema's CHECK names and nothing else. A MySQL
+// table built before v0.6.0 compares that CHECK without case or accents and holds "DENY";
+// reading it as an unknown effect would be a deny nobody sees, so it is an error, as a
+// malformed field restriction is.
+func decodeEffect(raw string) (grantz.Effect, error) {
+	switch effect := grantz.Effect(raw); effect {
+	case grantz.EffectAllow, grantz.EffectDeny:
+		return effect, nil
+	default:
+		return "", fmt.Errorf("effect %q is neither %q nor %q", raw, grantz.EffectAllow, grantz.EffectDeny)
+	}
 }
 
 func decodeScope(raw []byte) (map[string]any, error) {

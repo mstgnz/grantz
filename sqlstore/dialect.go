@@ -24,6 +24,10 @@ type dialect struct {
 	// permission_key, effect, fields, scope, from_role. LoadUserGrants scans positionally,
 	// so a reordered SELECT in one dialect and not the other is a silent mismatch rather
 	// than a compile error. A test pins the order for every dialect.
+	//
+	// permission_key is grantz_permissions.key, joined in both halves, not the child row's
+	// copy: where the database matched the two without case or accents, the child holds
+	// another spelling, and Decide compares keys exactly.
 	loadGrants string
 
 	// userIDArgs is how many times loadGrants wants the user id bound.
@@ -46,7 +50,7 @@ var postgresDialect = dialect{
 	name: "postgres",
 
 	loadGrants: `
-SELECT rp.permission_key,
+SELECT p.key AS permission_key,
        'allow'   AS effect,
        rp.fields,
        ur.scope,
@@ -54,16 +58,18 @@ SELECT rp.permission_key,
   FROM grantz_user_roles ur
   JOIN grantz_roles r            ON r.id = ur.role_id AND r.active
   JOIN grantz_role_permissions rp ON rp.role_id = r.id
+  JOIN grantz_permissions p       ON p.key = rp.permission_key
  WHERE ur.user_id = $1
 
 UNION ALL
 
-SELECT up.permission_key,
+SELECT p.key AS permission_key,
        up.effect,
        up.fields,
        NULL::jsonb AS scope,
        false       AS from_role
   FROM grantz_user_permissions up
+  JOIN grantz_permissions p ON p.key = up.permission_key
  WHERE up.user_id = $1`,
 
 	userIDArgs: 1,
@@ -95,8 +101,7 @@ ON CONFLICT (key) DO UPDATE
 var mysqlDialect = dialect{
 	name: "mysql",
 
-	loadGrants: `
-SELECT rp.permission_key,
+	loadGrants: "\n" + `SELECT p.` + "`key`" + ` AS permission_key,
        'allow'   AS effect,
        rp.fields,
        ur.scope,
@@ -104,16 +109,18 @@ SELECT rp.permission_key,
   FROM grantz_user_roles ur
   JOIN grantz_roles r            ON r.id = ur.role_id AND r.active
   JOIN grantz_role_permissions rp ON rp.role_id = r.id
+  JOIN grantz_permissions p       ON p.` + "`key`" + ` = rp.permission_key
  WHERE ur.user_id = ?
 
 UNION ALL
 
-SELECT up.permission_key,
+SELECT p.` + "`key`" + ` AS permission_key,
        up.effect,
        up.fields,
        NULL      AS scope,
        false     AS from_role
   FROM grantz_user_permissions up
+  JOIN grantz_permissions p ON p.` + "`key`" + ` = up.permission_key
  WHERE up.user_id = ?`,
 
 	userIDArgs: 2,

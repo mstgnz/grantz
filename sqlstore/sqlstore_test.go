@@ -88,6 +88,22 @@ func TestDecodeFields(t *testing.T) {
 	}
 }
 
+// TestDecodeEffect: only the two spellings the schema's CHECK names pass. An older MySQL
+// schema compared the CHECK without case or accents and took "DENY"; read back as an
+// unknown effect, that deny was skipped and the role's allow won.
+func TestDecodeEffect(t *testing.T) {
+	for _, raw := range []string{"allow", "deny"} {
+		if got, err := decodeEffect(raw); err != nil || string(got) != raw {
+			t.Errorf("decodeEffect(%q) = %q, %v; want %q, nil", raw, got, err, raw)
+		}
+	}
+	for _, raw := range []string{"DENY", "Allow", "dény", "deny ", ""} {
+		if got, err := decodeEffect(raw); err == nil {
+			t.Errorf("decodeEffect(%q) = %q, want an error", raw, got)
+		}
+	}
+}
+
 // TestDecodeScope: a scope is handed to the caller untouched, so the only job here is to
 // parse it or fail loudly.
 func TestDecodeScope(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // Permission is one thing the system can do, declared in code.
@@ -23,6 +24,16 @@ type Permission struct {
 	HasFields bool
 }
 
+// The longest catalogue values, in characters: the varchar lengths of grantz_permissions in
+// the MySQL schema files (TestPermissionLimitsMatchTheMySQLSchema). Postgres stores text and
+// would take more, but a catalogue held to these syncs on either engine.
+const (
+	maxKeyLength         = 150
+	maxResourceLength    = 100
+	maxActionLength      = 50
+	maxDescriptionLength = 500
+)
+
 // Resource is the part before the dot: "invoices" in "invoices.cancel".
 func (p Permission) Resource() string {
 	resource, _, _ := splitKey(p.Key)
@@ -35,18 +46,40 @@ func (p Permission) Action() string {
 	return action
 }
 
-// Validate reports whether the key has the required "<resource>.<action>" shape.
+// Validate checks what the kit can know before a database sees the permission: the key has
+// the "<resource>.<action>" shape with no space around it, and no value is longer than its
+// MySQL column.
 func (p Permission) Validate() error {
-	if _, _, err := splitKey(p.Key); err != nil {
+	resource, action, err := splitKey(p.Key)
+	if err != nil {
 		return err
+	}
+	for _, v := range []struct {
+		field string
+		value string
+		limit int
+	}{
+		{"key", p.Key, maxKeyLength},
+		{"resource", resource, maxResourceLength},
+		{"action", action, maxActionLength},
+		{"description", p.Description, maxDescriptionLength},
+	} {
+		if n := utf8.RuneCountInString(v.value); n > v.limit {
+			return fmt.Errorf("grantz: permission %q: the %s is %d characters, the limit is %d", p.Key, v.field, n, v.limit)
+		}
 	}
 	return nil
 }
 
+// splitKey refuses space around the key rather than trimming it: a trimmed key would match
+// a stored key the caller did not write, and an untrimmed one would be stored as written
+// and never match.
 func splitKey(key string) (resource, action string, err error) {
-	key = strings.TrimSpace(key)
-	if key == "" {
+	if strings.TrimSpace(key) == "" {
 		return "", "", errors.New("grantz: permission key is empty")
+	}
+	if strings.TrimSpace(key) != key {
+		return "", "", fmt.Errorf("grantz: permission key %q has space around it", key)
 	}
 	resource, action, found := strings.Cut(key, ".")
 	if !found || resource == "" || action == "" {
@@ -58,7 +91,8 @@ func splitKey(key string) (resource, action string, err error) {
 	return resource, action, nil
 }
 
-// Effect is what a user-level exception does to a permission.
+// Effect is what a user-level exception does to a permission. Any value other than
+// EffectAllow counts as a deny.
 type Effect string
 
 const (
@@ -104,7 +138,9 @@ type Decision struct {
 // fold turns the grants for one key into a decision.
 //
 // Precedence, fixed and not configurable:
-//  1. any deny wins, whatever granted it;
+//  1. any deny wins, whatever granted it, and so does any effect other than allow: a
+//     Store can hand back a spelling the kit does not know, and skipping it as unknown
+//     would let the allow beside it through;
 //  2. otherwise any allow grants;
 //  3. otherwise denied. Absence of a grant is a denial, never a default-open.
 //
@@ -118,15 +154,13 @@ func fold(grants []Grant) Decision {
 	fieldSet := map[string]struct{}{}
 
 	for _, g := range grants {
-		if g.Effect == EffectDeny {
+		if g.Effect != EffectAllow {
 			return Decision{Allowed: false}
 		}
 	}
 
+	// Every grant left is an allow.
 	for _, g := range grants {
-		if g.Effect != EffectAllow {
-			continue
-		}
 		decision.Allowed = true
 		// An empty map counts as unscoped for the same reason an empty field list counts
 		// as unrestricted: a scope narrows by its keys, and a scope with none narrows

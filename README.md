@@ -84,9 +84,9 @@ than a migration.
 
 Precedence is fixed and not configurable:
 
-1. any **deny** wins, whatever granted it
+1. any **deny** wins, whatever granted it, and so does any effect other than `allow`
 2. otherwise any **allow** grants
-3. otherwise **denied** — absence of a grant is a denial, never a default-open
+3. otherwise **denied**: absence of a grant is a denial, never a default-open
 
 ## Quick start
 
@@ -111,6 +111,12 @@ var Permissions = []grantz.Permission{
     {Key: "invoices.cancel", Description: "Cancel an issued invoice"},
 }
 ```
+
+`Sync` refuses a catalogue that would not fit MySQL's columns, on either engine, so a
+catalogue that syncs on one engine syncs on the other. In characters: a key of at most 150,
+its resource (before the dot) 100, its action 50, a description 500. A key with space
+around it is refused too, by `Sync` and by `Can`: trimming it would match a key you did not
+write.
 
 Wire it once:
 
@@ -180,8 +186,15 @@ The MySQL floor is 8.0.19 because of the upsert. The older `VALUES(col)` form wo
 5.7 and MariaDB, and it is deprecated on its way out of MySQL; a permission catalogue is
 the last place to want a statement that starts warning and then stops parsing.
 
-The integration suite is written once and run against both engines, so a behaviour that
-holds on one and not the other fails here rather than in your project.
+MySQL's default collation compares strings without case or accents, so the MySQL schema
+names `utf8mb4_0900_bin` on every table: a permission key and an effect compare byte for
+byte, as Postgres compares text and as the Go code compares keys. The store also returns
+each key as the catalogue spells it and refuses an effect other than `allow` or `deny`, so
+on a database built before v0.6.0 a deny stored in another spelling still applies.
+
+The integration suite is written once and run against both engines, Postgres through both
+lib/pq and pgx, so a behaviour that holds on one and not the other fails here rather than
+in your project.
 
 ## User ids that are not int64
 
@@ -204,7 +217,8 @@ authz.Can(ctx, someUUID, "invoices.cancel")
 Run `migrations/001_init_postgres_uuid.sql` for that, or `migrations/001_init_mysql_uuid.sql` on
 MySQL, and pair it with the matching schema: the kit passes your id to the driver as a
 query argument, so the Go type and the column type have to agree. The MySQL variant uses
-`char(36)`, because a uuid reaches the driver in its text form.
+`char(36)`, because a uuid reaches the driver in its text form, and compares it without
+case: `3F2A...` and `3f2a...` are one user, as in a Postgres `uuid` column.
 
 Both uuid types work. `github.com/google/uuid` hands the driver its text through
 `driver.Valuer`. The standard library's `uuid.UUID` (Go 1.27) has no `Value` method, so
@@ -311,7 +325,8 @@ type StoreOf[T comparable] interface {
 
 `LoadUserGrants` must return denials as well as allowances. Filtering them out quietly
 breaks deny precedence, and the symptom is that revoking one person's access does
-nothing.
+nothing. Return each key as the catalogue spells it, because the authorizer compares keys
+exactly, and an `Effect` of exactly `allow` or `deny`: any other value counts as a deny.
 
 [`sqlstore`](sqlstore) implements both shipped engines and is about 250 lines, most of it
 comments; a third engine is a file that size, not a fork.
@@ -320,11 +335,15 @@ comments; a third engine is a file that size, not a fork.
 
 - A store error resolves to **denied**, never allowed. A database blip must not open
   every endpoint at once.
-- A malformed key (`invoices`, `a.b.c`) is an **error**, not a permission nobody holds.
-  The second kind of failure is indistinguishable from a missing grant and takes hours
-  to find.
+- A malformed key (`invoices`, `a.b.c`, `" invoices.cancel"`) is an **error**, not a
+  permission nobody holds. The second kind of failure is indistinguishable from a missing
+  grant and takes hours to find.
 - An unparseable field restriction is an **error**, not "unrestricted". A malformed
   restriction that reads as no restriction is how data gets exposed.
+- An effect other than `allow` is a **deny**, and from the SQL store an **error**: a deny
+  spelled `DENY` must not be skipped as unknown while the role's allow stands.
+- A catalogue value longer than its MySQL column fails `Sync` at startup on **both**
+  engines, not at the first sync on MySQL.
 - No user in context returns `ErrNoUser`, distinct from `ErrDenied`, so the caller can
   answer 401 rather than 403.
 - Deny precedence does not depend on the order rows come back in, because SQL makes no
@@ -338,11 +357,12 @@ Each of those has a test named after it.
 make test              # unit tests, no database needed
 
 make db-up             # Postgres and MySQL, on ports 5433 and 3307
-make check             # CI's main gate: gofmt, vet, golangci-lint, dependency check, and
-                       # coverage over the unit tests plus the SQL suite, held to .coverage-floor
+make check             # CI's main gate: gofmt, vet, golangci-lint, dependency and DSN checks,
+                       # and coverage over the unit tests plus the SQL suite, held to .coverage-floor
 make vuln              # govulncheck, the SQL suite's drivers included
 make test-integration  # the SQL suite alone, against both
-make test-mysql        # or one of them
+make test-postgres     # or one engine: Postgres through lib/pq and pgx,
+make test-mysql        # or MySQL
 make db-down
 ```
 
@@ -367,7 +387,8 @@ GRANTZ_TEST_MYSQL_DSN="grantz:grantz@tcp(localhost:3307)/grantz" \
 Each engine skips when its own DSN is unset, so running one container is fine. Point the
 DSNs only at throwaway databases: the suite drops and recreates the grantz tables, and it
 refuses a database that holds any other table. The Makefile takes them from its command
-line only, never from your environment.
+line only, never from your environment, and prints them in no command; `make dsn-check`
+holds both.
 
 The SQL suite is a separate module under `sqlstore/integration`, so the drivers it needs
 never reach this module's `go.mod` and therefore never reach yours. CI enforces that with
@@ -386,7 +407,7 @@ one, never two.
 | `migrations/001_init_mysql_uuid.sql`    | MySQL    | `char(36)` |
 
 They define the same five tables with the same columns in the same order, and a test
-fails if they drift apart in anything but the type of the user id.
+fails if they drift apart in anything but the user id columns.
 
 **Changed in v0.5.0.** On Postgres, time is `timestamptz`, strings are `text` and
 `grantz_roles.id` is an identity column. On MySQL, `created_at` defaults to
@@ -396,6 +417,14 @@ repeated the primary key's leading column. Column names and
 order did not change, so the store reads a database built from an earlier file exactly as
 before. Nothing here migrates that database: each file's header lists the changes and
 what a re-run does, and a project that wants the new shape writes its own migration.
+
+**Changed in v0.6.0.** Every MySQL table names `COLLATE=utf8mb4_0900_bin`. Under the
+server default, `utf8mb4_0900_ai_ci`, the schema took a deny spelled `DENY` or keyed
+`INVOICES.CANCEL`, and the store then ignored it, so the role's allow won on MySQL only.
+The uuid `user_id` columns are the exception and compare without case. A database built
+from an earlier file keeps its collation, and the store still applies such a deny there.
+Before converting it, run the read-only checks in `001_init_mysql.sql`'s header: a
+converted table no longer matches a row spelled another way.
 
 | Table                     | Holds                                           |
 | ------------------------- | ----------------------------------------------- |

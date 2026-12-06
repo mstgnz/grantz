@@ -23,7 +23,9 @@
 -- pass id.String() for the standard library's type, because go-sql-driver/mysql refuses
 -- it as an argument. A binary column would need a wrapper type on the Go side, and the
 -- kit would be dictating how your application spells its ids. A text uuid column and a Go string are the same file again with varchar in
--- place of char.
+-- place of char. An id that is not a uuid also drops the COLLATE clause on user_id, so it
+-- compares byte for byte like every other string here: under utf8mb4_0900_ai_ci, two ids
+-- that differ only in case or accent would be one user.
 --
 -- Every table is prefixed so the kit can be dropped into a database that already has
 -- its own users, roles or permissions tables without colliding.
@@ -41,8 +43,19 @@
 --   * Dropped grantz_permissions_resource_idx, which no query used, and the user_id
 --     indexes that repeated the primary key's leading column.
 --
+-- Changed in v0.6.0. Every table names COLLATE=utf8mb4_0900_bin, so a key and an effect
+-- compare byte for byte, as on Postgres. The two user_id columns are the exception: they
+-- name utf8mb4_0900_ai_ci, so a uuid matches in either case, as a Postgres uuid does. The
+-- store binds lower case, and a deny written by hand as '3F2A...' must still name the same
+-- user, which a binary collation would not. A database built from an earlier file keeps the
+-- server's default collation, and re-running this file does not change it. There the store
+-- still applies a deny stored in another spelling. 001_init_mysql.sql lists what else
+-- differs from v0.5.0 on such a database and the read-only checks to run before upgrading
+-- or converting. A conversion here also puts user_id back to utf8mb4_0900_ai_ci after any
+-- CONVERT TO, which would make it binary with the rest.
+--
 -- See 001_init_mysql.sql for the full list of what differs from the Postgres schema,
--- including why time is datetime written as UTC.
+-- including why time is datetime written as UTC and why the collation is binary.
 
 -- ---------------------------------------------------------------------------
 -- 1. Permission catalogue.
@@ -67,7 +80,7 @@ CREATE TABLE IF NOT EXISTS grantz_permissions (
     has_fields  boolean      NOT NULL DEFAULT false,
     created_at  datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (`key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 2. Roles.
@@ -82,7 +95,7 @@ CREATE TABLE IF NOT EXISTS grantz_roles (
     updated_at  datetime,
     PRIMARY KEY (id),
     UNIQUE KEY grantz_roles_key_uniq (`key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 3. Role to permission, with the optional field restriction.
@@ -110,7 +123,7 @@ CREATE TABLE IF NOT EXISTS grantz_role_permissions (
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE,
     CONSTRAINT grantz_role_permissions_permission_fk
         FOREIGN KEY (permission_key) REFERENCES grantz_permissions (`key`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 4. User to role, with an optional scope.
@@ -126,7 +139,7 @@ CREATE TABLE IF NOT EXISTS grantz_role_permissions (
 -- same permission.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS grantz_user_roles (
-    user_id    char(36) NOT NULL,
+    user_id    char(36) COLLATE utf8mb4_0900_ai_ci NOT NULL,
     role_id    int      NOT NULL,
     scope      json,
     created_at datetime NOT NULL DEFAULT (UTC_TIMESTAMP()),
@@ -136,7 +149,7 @@ CREATE TABLE IF NOT EXISTS grantz_user_roles (
     KEY grantz_user_roles_role_idx (role_id),
     CONSTRAINT grantz_user_roles_role_fk
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 5. Per-user exception.
@@ -147,7 +160,7 @@ CREATE TABLE IF NOT EXISTS grantz_user_roles (
 -- so nobody has to reason about evaluation order.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS grantz_user_permissions (
-    user_id        char(36)     NOT NULL,
+    user_id        char(36) COLLATE utf8mb4_0900_ai_ci NOT NULL,
     permission_key varchar(150) NOT NULL,
     effect         varchar(10)  NOT NULL,
     fields         json,
@@ -159,4 +172,4 @@ CREATE TABLE IF NOT EXISTS grantz_user_permissions (
     CONSTRAINT grantz_user_permissions_effect_chk CHECK (effect IN ('allow', 'deny')),
     CONSTRAINT grantz_user_permissions_permission_fk
         FOREIGN KEY (permission_key) REFERENCES grantz_permissions (`key`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

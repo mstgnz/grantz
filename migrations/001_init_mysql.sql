@@ -32,6 +32,35 @@
 --   * Dropped grantz_permissions_resource_idx, which no query used, and the user_id
 --     indexes that repeated the primary key's leading column.
 --
+-- Changed in v0.6.0. Every table names COLLATE=utf8mb4_0900_bin, so a key and an effect
+-- compare byte for byte, as on Postgres. A database built from an earlier file keeps the
+-- server's default collation, and re-running this file does not change it. There the store
+-- still applies a deny stored in another spelling: it returns the catalogue's spelling of
+-- each key and refuses an effect other than 'allow' or 'deny'. Three things differ from
+-- v0.5.0 on such a database:
+--
+--   * A stored effect such as 'Deny' fails every check for that user with an error.
+--   * A role mapping or an allow stored as 'Invoices.Cancel' grants the catalogue key the
+--     database matched it to. It used to grant nothing.
+--   * A key whose case changes in code keeps its stored spelling. Sync reports that
+--     spelling as an orphan, and the key is denied to everyone until the catalogue row is
+--     fixed by hand.
+--
+-- These read-only checks find the first two. Run them before upgrading, and before
+-- converting the tables: a converted table no longer matches a row spelled another way, so
+-- a deny they would have found stops applying.
+--
+--   SELECT user_id, permission_key, effect FROM grantz_user_permissions
+--    WHERE effect COLLATE utf8mb4_0900_bin NOT IN ('allow', 'deny');
+--   SELECT up.user_id, up.permission_key, p.`key` FROM grantz_user_permissions up
+--     JOIN grantz_permissions p ON p.`key` = up.permission_key
+--    WHERE up.permission_key COLLATE utf8mb4_0900_bin <> p.`key` COLLATE utf8mb4_0900_bin;
+--   SELECT rp.role_id, rp.permission_key, p.`key` FROM grantz_role_permissions rp
+--     JOIN grantz_permissions p ON p.`key` = rp.permission_key
+--    WHERE rp.permission_key COLLATE utf8mb4_0900_bin <> p.`key` COLLATE utf8mb4_0900_bin;
+--
+-- A conversion rewrites those rows first, then converts all five tables in one migration.
+--
 -- What differs from the Postgres file, and why:
 --
 --   * jsonb          -> json. Same storage decision, MySQL's spelling.
@@ -56,6 +85,11 @@
 --   * ENGINE=InnoDB  is explicit, because MyISAM accepts foreign keys and ignores them.
 --   * utf8mb4        is explicit, because a foreign key between varchar columns requires
 --                       both sides to share a character set, and defaults vary by server.
+--   * utf8mb4_0900_bin is explicit too. The server default, utf8mb4_0900_ai_ci, ignores
+--                       case and accents: its CHECK took 'DENY' and its foreign keys took
+--                       'INVOICES.CANCEL' for 'invoices.cancel', which Postgres and the Go
+--                       code both tell apart. Not utf8mb4_bin, which pads: 'deny ' would
+--                       equal 'deny'. utf8mb4_0900_bin needs 8.0.17, inside the floor.
 
 -- ---------------------------------------------------------------------------
 -- 1. Permission catalogue.
@@ -80,7 +114,7 @@ CREATE TABLE IF NOT EXISTS grantz_permissions (
     has_fields  boolean      NOT NULL DEFAULT false,
     created_at  datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (`key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 2. Roles.
@@ -95,7 +129,7 @@ CREATE TABLE IF NOT EXISTS grantz_roles (
     updated_at  datetime,
     PRIMARY KEY (id),
     UNIQUE KEY grantz_roles_key_uniq (`key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 3. Role to permission, with the optional field restriction.
@@ -123,7 +157,7 @@ CREATE TABLE IF NOT EXISTS grantz_role_permissions (
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE,
     CONSTRAINT grantz_role_permissions_permission_fk
         FOREIGN KEY (permission_key) REFERENCES grantz_permissions (`key`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 4. User to role, with an optional scope.
@@ -149,7 +183,7 @@ CREATE TABLE IF NOT EXISTS grantz_user_roles (
     KEY grantz_user_roles_role_idx (role_id),
     CONSTRAINT grantz_user_roles_role_fk
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- ---------------------------------------------------------------------------
 -- 5. Per-user exception.
@@ -172,4 +206,4 @@ CREATE TABLE IF NOT EXISTS grantz_user_permissions (
     CONSTRAINT grantz_user_permissions_effect_chk CHECK (effect IN ('allow', 'deny')),
     CONSTRAINT grantz_user_permissions_permission_fk
         FOREIGN KEY (permission_key) REFERENCES grantz_permissions (`key`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

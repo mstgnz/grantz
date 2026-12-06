@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +69,22 @@ func TestDenyWinsRegardlessOfOrder(t *testing.T) {
 	for i, grants := range orders {
 		if fold(grants).Allowed {
 			t.Errorf("order %d: deny did not win", i)
+		}
+	}
+}
+
+// TestUnknownEffectIsADeny: an effect that is not exactly "allow" never lets an allow
+// through. MySQL's default collation let a deny spelled "DENY" past the schema's CHECK; a
+// fold that skipped it as unknown let the role's allow win, and any Store can hand back an
+// effect the kit does not know.
+func TestUnknownEffectIsADeny(t *testing.T) {
+	for _, effect := range []Effect{"DENY", "Deny", "dény", "", "revoke"} {
+		grants := []Grant{
+			{Key: "invoices.cancel", Effect: EffectAllow, FromRole: true},
+			{Key: "invoices.cancel", Effect: effect},
+		}
+		if fold(grants).Allowed {
+			t.Errorf("effect %q let the role's allow win", effect)
 		}
 	}
 }
@@ -292,13 +309,59 @@ func TestSuperuserBypassesTheStore(t *testing.T) {
 // TestMalformedKeyIsRejected: "invoices", "invoices.", ".cancel" and "a.b.c" are typos,
 // and a typo must fail loudly rather than resolve to a permission nobody holds. The
 // second kind of failure looks identical to a missing grant and takes hours to find.
+// A space around the key is the same typo: Validate refuses it, so Sync never stores one.
 func TestMalformedKeyIsRejected(t *testing.T) {
 	a := newTestAuthorizer(t, &fakeStore{})
+	malformed := []string{
+		"", "   ", "invoices", "invoices.", ".cancel", "a.b.c",
+		" invoices.cancel", "invoices.cancel ", "\tinvoices.cancel", "invoices.cancel\n",
+	}
 
-	for _, key := range []string{"", "invoices", "invoices.", ".cancel", "a.b.c"} {
+	for _, key := range malformed {
 		if _, err := a.Can(context.Background(), 1, key); err == nil {
-			t.Errorf("key %q was accepted", key)
+			t.Errorf("Can accepted key %q", key)
 		}
+		if err := (Permission{Key: key}).Validate(); err == nil {
+			t.Errorf("Validate accepted key %q", key)
+		}
+	}
+}
+
+// TestValidateHoldsTheColumnLengths: MySQL stores the catalogue in varchar columns and
+// Postgres in text, so a key only Postgres can hold would sync there and fail, or be cut
+// short, on MySQL. Validate holds both engines to the MySQL lengths, counted in characters
+// as MySQL counts them.
+func TestValidateHoldsTheColumnLengths(t *testing.T) {
+	r := func(n int) string { return strings.Repeat("r", n) }
+	a := func(n int) string { return strings.Repeat("a", n) }
+
+	cases := []struct {
+		name string
+		p    Permission
+		ok   bool
+	}{
+		{"resource at its limit", Permission{Key: r(maxResourceLength) + ".cancel"}, true},
+		{"resource one over", Permission{Key: r(maxResourceLength+1) + ".cancel"}, false},
+		{"action at its limit", Permission{Key: "invoices." + a(maxActionLength)}, true},
+		{"action one over", Permission{Key: "invoices." + a(maxActionLength+1)}, false},
+		// Both parts at their limits make a key one over its own.
+		{"key at its limit", Permission{Key: r(maxResourceLength-1) + "." + a(maxActionLength)}, true},
+		{"key one over", Permission{Key: r(maxResourceLength) + "." + a(maxActionLength)}, false},
+		{"description at its limit", Permission{Key: "invoices.cancel", Description: a(maxDescriptionLength)}, true},
+		{"description one over", Permission{Key: "invoices.cancel", Description: a(maxDescriptionLength + 1)}, false},
+		{"multibyte resource counted in characters", Permission{Key: strings.Repeat("ş", maxResourceLength) + ".cancel"}, true},
+		{"multibyte description counted in characters", Permission{Key: "invoices.cancel", Description: strings.Repeat("ğ", maxDescriptionLength)}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.p.Validate()
+			if tc.ok && err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatal("Validate accepted a value its MySQL column cannot hold")
+			}
+		})
 	}
 }
 

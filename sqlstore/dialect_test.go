@@ -38,6 +38,33 @@ func TestEachDialectSelectsTheSameFiveColumnsInOrder(t *testing.T) {
 	}
 }
 
+// TestGrantKeysComeFromTheCatalogue: each half of the union joins grantz_permissions and
+// returns its key, not the child row's. A database that matched a key in another spelling
+// (MySQL's default collation ignores case and accents) then hands back the key as the code
+// declared it, and Decide's exact comparison finds the deny.
+func TestGrantKeysComeFromTheCatalogue(t *testing.T) {
+	for _, d := range allDialects {
+		t.Run(d.name, func(t *testing.T) {
+			key := "p.key"
+			if d.name == "mysql" {
+				key = "p.`key`"
+			}
+			halves := strings.Split(d.loadGrants, "UNION ALL")
+			if len(halves) != 2 {
+				t.Fatalf("loadGrants has %d halves, want 2", len(halves))
+			}
+			for i, half := range halves {
+				if !strings.HasPrefix(strings.TrimSpace(half), "SELECT "+key+" AS permission_key,") {
+					t.Errorf("half %d does not select the catalogue's key first:\n%s", i+1, half)
+				}
+				if !strings.Contains(half, "JOIN grantz_permissions p ") {
+					t.Errorf("half %d does not join grantz_permissions as p:\n%s", i+1, half)
+				}
+			}
+		})
+	}
+}
+
 // TestPlaceholdersMatchTheArgumentCount.
 //
 // Postgres numbers its placeholders and reuses $1 for both halves of the union; MySQL has
@@ -82,6 +109,7 @@ func TestUpsertBindsEveryCatalogueColumn(t *testing.T) {
 // the Postgres one, where no quoting is needed.
 func TestMySQLQuotesTheReservedKeyColumn(t *testing.T) {
 	for name, stmt := range map[string]string{
+		"loadGrants":         mysqlDialect.loadGrants,
 		"upsertPermission":   mysqlDialect.upsertPermission,
 		"listPermissionKeys": mysqlDialect.listPermissionKeys,
 	} {

@@ -43,7 +43,11 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
+      # The token is not left in .git/config for the linters and drivers that run later. The
+      # floor check's git fetch needs none: the repository is public.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
@@ -58,13 +62,15 @@ jobs:
       # what a contributor runs locally. Spelling the commands out in both places is how the
       # two quietly diverge and a green `make check` stops meaning a green pipeline.
       #
-      # `make check` is format, vet, lint, the dependency check, and coverage over the unit
-      # tests plus the SQL suite against both engines, held to .coverage-floor. The module
-      # must require nothing: a require line is forced onto every consumer through minimal
-      # version selection, which is why the SQL suite and its drivers live in their own
-      # module. The same check refuses a lint or vuln tool in either go.mod, because the
-      # Makefile pins them. The DSNs point at these services rather than at the compose ports.
-      - name: Format, vet, lint, no dependencies, coverage floor
+      # `make check` is format, vet, lint, the dependency and DSN checks, and coverage over
+      # the unit tests plus the SQL suite against both engines, held to .coverage-floor. The
+      # module must require nothing: a require line is forced onto every consumer through
+      # minimal version selection, which is why the SQL suite and its drivers live in their
+      # own module. The same check refuses a lint or vuln tool in any go.mod, because the
+      # Makefile pins them, and a go.mod the Makefile does not name. The DSN check dry-runs
+      # every target the help lists and fails if one prints a DSN. The DSNs point at these
+      # services rather than at the compose ports.
+      - name: Format, vet, lint, dependency and DSN checks, coverage floor
         run: |
           make check \
             POSTGRES_DSN='postgres://grantz:grantz@localhost:5432/grantz?sslmode=disable' \
