@@ -19,12 +19,21 @@ GO              ?= go
 INTEGRATION_DIR := sqlstore/integration
 COVER_DIR       := coverage
 BIN_DIR         := bin
-COVERPKG        := github.com/mstgnz/grantz,github.com/mstgnz/grantz/sqlstore
+GOMOD_FILES     := go.mod $(INTEGRATION_DIR)/go.mod
+
+# Every package of the library, main packages (the examples) left out, so a package added
+# later is counted the day it lands. Recursive, so only the coverage recipes run go list.
+COVERPKG = $(shell $(GO) list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./... | grep . | paste -sd, -)
 
 # := and not ?=, which would let an exported POSTGRES_DSN or MYSQL_DSN from another project
 # replace these. Only the command line overrides them.
 POSTGRES_DSN := postgres://grantz:grantz@localhost:5433/grantz?sslmode=disable
 MYSQL_DSN    := grantz:grantz@tcp(localhost:3307)/grantz
+
+# The suite reads its DSNs from the environment. Exported per target, so they reach the
+# tests without appearing in the command make echoes; a DSN can carry a password.
+cover test-integration test-postgres: export GRANTZ_TEST_DSN := $(POSTGRES_DSN)
+cover test-integration test-mysql: export GRANTZ_TEST_MYSQL_DSN := $(MYSQL_DSN)
 
 # Pinned, so a tool release cannot change the gate without a change here. go run builds
 # them at that version, so nothing enters go.mod and CI runs the same binaries.
@@ -49,20 +58,18 @@ test: ## Run the unit tests (no database needed)
 test-race: ## Run the unit tests with the race detector, as CI does
 	$(GO) test -race ./...
 
-# Coverage over the library's two packages, counted as unit tests plus the SQL suite with
-# the profiles merged. Fails under .coverage-floor, which only ever rises. Needs db-up.
+# Coverage over every library package, counted as unit tests plus the SQL suite with the
+# profiles merged. Fails under .coverage-floor, which only ever rises. Needs db-up.
 # Both DSNs are required: the suite skips an engine whose DSN is empty, and one engine
 # alone still clears the floor, because the store's Go code is the same on both.
 cover: ## Unit tests and the SQL suite, coverage merged and held to .coverage-floor
-	@if [ -z '$(POSTGRES_DSN)' ] || [ -z '$(MYSQL_DSN)' ]; then \
+	@if [ -z "$$GRANTZ_TEST_DSN" ] || [ -z "$$GRANTZ_TEST_MYSQL_DSN" ]; then \
 		echo "cover runs the SQL suite on both engines: set POSTGRES_DSN and MYSQL_DSN"; \
 		exit 1; \
 	fi
 	mkdir -p $(COVER_DIR)
 	$(GO) test -race -shuffle=on -count=1 -coverpkg=$(COVERPKG) -coverprofile=$(COVER_DIR)/unit.out ./...
 	cd $(INTEGRATION_DIR) && \
-	GRANTZ_TEST_DSN='$(POSTGRES_DSN)' \
-	GRANTZ_TEST_MYSQL_DSN='$(MYSQL_DSN)' \
 	$(GO) test -tags=integration -shuffle=on -count=1 -coverpkg=$(COVERPKG) -coverprofile=$(CURDIR)/$(COVER_DIR)/integration.out ./...
 	./scripts/coverage-merge.sh --floor "$$(cat .coverage-floor)" $(COVER_DIR)/unit.out $(COVER_DIR)/integration.out
 
@@ -102,15 +109,23 @@ vuln: ## govulncheck on the library and on the SQL suite's test binary, at the p
 # A require line in a library is forced onto every consumer through minimal version
 # selection, so a test-only driver here would silently upgrade the driver of a project
 # that already used one. That is why the integration suite is its own module, and why
-# this check exists rather than being left to review.
-deps-check: ## Fail if the published module gained a dependency, as CI does
+# this check exists rather than being left to review. The second half keeps the pinned
+# tools out of both go.mod files: a tool directive or a tool's require is how they creep in.
+deps-check: ## Fail on any dependency of the library, or a lint or vuln tool in either go.mod
 	@modules=$$($(GO) list -m all | grep -v '^github.com/mstgnz/grantz$$' || true); \
 	if [ -n "$$modules" ]; then \
 		echo "The module gained dependencies:"; \
 		echo "$$modules"; \
 		exit 1; \
 	fi
-	@echo "no dependencies"
+	@for mod in $(GOMOD_FILES); do \
+		json=$$($(GO) mod edit -json $$mod) || exit 1; \
+		if printf '%s\n' "$$json" | grep -qE '"Tool"|"Path": "(github.com/golangci/golangci-lint|golang.org/x/vuln)'; then \
+			echo "$$mod declares a tool or requires golangci-lint or govulncheck; the Makefile pins them and runs them through go run"; \
+			exit 1; \
+		fi; \
+	done
+	@echo "no dependencies, no tools in go.mod"
 
 check: fmt-check vet lint deps-check cover ## The gate CI runs: format, vet, lint, no dependencies, coverage floor
 
@@ -121,23 +136,21 @@ db-down: ## Stop the databases and remove their volumes
 	docker compose down -v
 
 test-integration: ## Run the SQL suite against both engines
-	cd $(INTEGRATION_DIR) && \
-	GRANTZ_TEST_DSN='$(POSTGRES_DSN)' \
-	GRANTZ_TEST_MYSQL_DSN='$(MYSQL_DSN)' \
-	$(GO) test -tags=integration ./...
+	cd $(INTEGRATION_DIR) && $(GO) test -tags=integration ./...
 
-# Each engine skips when its own DSN is unset, so naming one leaves the other out.
+# Each target exports only its own engine's DSN (see the exports at the top).
 test-postgres: ## Run the SQL suite against Postgres only
-	cd $(INTEGRATION_DIR) && \
-	GRANTZ_TEST_DSN='$(POSTGRES_DSN)' \
-	$(GO) test -tags=integration -run TestPostgres -v ./...
+	cd $(INTEGRATION_DIR) && $(GO) test -tags=integration -run TestPostgres -v ./...
 
 test-mysql: ## Run the SQL suite against MySQL only
-	cd $(INTEGRATION_DIR) && \
-	GRANTZ_TEST_MYSQL_DSN='$(MYSQL_DSN)' \
-	$(GO) test -tags=integration -run TestMySQL -v ./...
+	cd $(INTEGRATION_DIR) && $(GO) test -tags=integration -run TestMySQL -v ./...
 
-ci: db-up check vuln ## The whole pipeline, databases included
+# Sub-makes in order rather than prerequisites, so make -j cannot start cover before db-up
+# has both databases healthy. Command-line DSNs reach them through MAKEFLAGS.
+ci: ## The whole pipeline, databases included
+	$(MAKE) db-up
+	$(MAKE) check
+	$(MAKE) vuln
 
 tidy: ## Tidy both modules
 	$(GO) mod tidy

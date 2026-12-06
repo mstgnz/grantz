@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Every step only reads the repository, the floor check's git fetch included. Third-party
+# code runs here (the linters, the drivers), so the token gets no write scope.
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -53,11 +58,12 @@ jobs:
       # what a contributor runs locally. Spelling the commands out in both places is how the
       # two quietly diverge and a green `make check` stops meaning a green pipeline.
       #
-      # `make check` is format, vet, lint, the no-dependencies check, and coverage over the
-      # unit tests plus the SQL suite against both engines, held to .coverage-floor. The
-      # module must require nothing: a require line is forced onto every consumer through
-      # minimal version selection, which is why the SQL suite and its drivers live in their
-      # own module. The DSNs point at these services rather than at the compose ports.
+      # `make check` is format, vet, lint, the dependency check, and coverage over the unit
+      # tests plus the SQL suite against both engines, held to .coverage-floor. The module
+      # must require nothing: a require line is forced onto every consumer through minimal
+      # version selection, which is why the SQL suite and its drivers live in their own
+      # module. The same check refuses a lint or vuln tool in either go.mod, because the
+      # Makefile pins them. The DSNs point at these services rather than at the compose ports.
       - name: Format, vet, lint, no dependencies, coverage floor
         run: |
           make check \

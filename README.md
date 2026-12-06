@@ -348,8 +348,8 @@ make db-down
 
 golangci-lint and govulncheck run at the versions pinned in the Makefile, through
 `go run`, so you need nothing installed and neither tool reaches `go.mod`. Coverage counts
-the library's two packages with the unit and integration profiles merged; the floor only
-ever rises, and CI fails a change that lowers it.
+every library package (the examples aside) with the unit and integration profiles merged;
+the floor only ever rises, and CI fails a change that lowers it.
 
 `make help` lists the rest. Nothing needs make; it is a thin wrapper so that what CI runs
 and what you run cannot drift, and the pipeline calls the same targets. Without it:
