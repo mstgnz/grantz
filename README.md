@@ -5,7 +5,9 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/mstgnz/grantz)](https://goreportcard.com/report/github.com/mstgnz/grantz)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Authorization for Go services, keyed on **business verbs** rather than tables.
+Role-based authorization (RBAC) for Go services, keyed on **business verbs** rather than
+tables. Permissions, roles, per-user allow/deny, multi-tenant scopes and field-level
+restrictions, on Postgres or MySQL, with zero dependencies.
 
 ```go
 if err := authz.RequireCtx(ctx, "invoices.cancel"); err != nil {
@@ -41,6 +43,27 @@ know the verbs in advance. An application that knows its own domain can do bette
 Field-level restrictions still exist here, as an **optional** narrowing of a verb you
 already hold. The schema carries them from day one; use them when a permission needs them
 and ignore them otherwise.
+
+## grantz or Casbin
+
+[Casbin](https://github.com/casbin/casbin) is the established authorization library in Go,
+and for several needs it is the better fit. Both let a deny override an allow. Both
+support multi-tenant role assignment: Casbin through domains, grantz through a scope on
+the assignment that your code compares. Beyond that:
+
+| You need                                                               | Use    |
+| ---------------------------------------------------------------------- | ------ |
+| A policy language: ABAC rules, rule priorities, a model file you edit  | Casbin |
+| Role hierarchy, one role inheriting another                            | Casbin |
+| One policy set enforced from Go, Java, Node and other languages        | Casbin |
+| The permission catalogue declared in Go code and synced at startup     | grantz |
+| Five plain SQL tables you can query and join, not generic rule rows    | grantz |
+| A field allow-list returned with the decision                          | grantz |
+| Nothing added to your `go.mod`                                         | grantz |
+
+If your application knows its own verbs and wants RBAC with per-user exceptions, grantz is
+the smaller thing to adopt. If a rule depends on attributes, conditions or priorities, use
+Casbin.
 
 ## Model
 
