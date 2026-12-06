@@ -1,0 +1,55 @@
+# grantz
+
+A permission kit for Go services, published as `github.com/mstgnz/grantz`. The unit of
+authorization is a business verb (`invoices.cancel`); roles hold verbs, users hold roles, and
+a per-user allow or deny adjusts one verb without cloning a role. Projects import it, so a
+change here ships into every service that pins the next tag. It must never grant what it
+cannot prove: no grant, or an error while resolving grants, is a denial.
+
+The global rules (`~/.claude/CLAUDE.md`) apply on top of this file; a conflict goes to the
+owner, and the global rule holds until then (global CLAUDE.md §8). This file follows the
+project kit (`~/.claude/project-kit/`); its version is in `.claude/project-kit`. As a library
+it is exempt from the documentation standard: `README.md` is the user documentation.
+
+## Where things are
+
+- The agent index: [.claude/AGENT_REGISTRY.md](.claude/AGENT_REGISTRY.md).
+- The package is the module root: `grantz.go`, `permission.go`, `cache.go`, `middleware.go`,
+  `store.go`. The `database/sql` store is `sqlstore/`, its per-engine SQL in
+  `sqlstore/dialect.go`.
+- Schemas: `migrations/001_init_<engine>[_uuid].sql`, four files, one per engine and user id
+  type. A project copies one into its own migrations.
+- The SQL suite: `sqlstore/integration/`, its own module, run against real Postgres and MySQL.
+
+## Invariants
+
+- The published module requires nothing. Drivers live only in `sqlstore/integration`;
+  `make deps-check` fails on any `require` in the root `go.mod`.
+- Fail closed: absence of a grant and a store error are denials (`TestAbsenceIsDenial`,
+  `TestStoreErrorIsNotAnAllow`); a malformed field restriction is an error, never
+  "unrestricted" (`TestDecodeFields`).
+- A deny beats any allow, whatever granted it (`TestDenyBeatsAllow`).
+- `Sync` reports orphaned permission keys and never deletes them.
+- The int64 names (`Authorizer`, `Config`, `Store`, `New`, `sqlstore.New`, ...) are aliases
+  of the `int64` instantiation and stay aliases (`TestInt64APIIsTheAliasNotAFork`).
+- The unqualified constructors stay Postgres (`TestConstructorsPickTheirDialect`).
+- The four schema files define the same tables and columns in the same order; only the
+  user id type differs (`migrations_test.go`). Column names and order are the store's
+  contract.
+- Engines: Postgres and MySQL 8.0.19 or later. Another engine waits for a project that runs
+  it.
+- The `go` line in both `go.mod` files, CI's `setup-go` and the compose demo image carry the
+  same Go release and move together.
+
+## Commands
+
+- Check before every commit: `make check` (gofmt, vet, unit tests with `-race`, no
+  dependencies).
+- The SQL suite: `make db-up`, then `make test-integration` (or `make ci` for both); one
+  engine with `make test-postgres` or `make test-mysql`. DSNs are overridable, see `Makefile`.
+- Coverage: `make cover`. The demo server: `make demo`.
+
+## Status
+
+Pre-1.0; each release is a git tag. After a tag, `sqlstore/integration/go.mod` is pointed at
+it in its own commit.
