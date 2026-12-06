@@ -29,6 +29,8 @@ come with it; anything else is one file you write.
 go get github.com/mstgnz/grantz
 ```
 
+It needs Go 1.27 or later.
+
 ## Why verbs, not tables
 
 A table-level grant cannot express a business rule. "May cancel an invoice" and "may
@@ -202,11 +204,19 @@ authz.Can(ctx, someUUID, "invoices.cancel")
 Run `migrations/001_init_postgres_uuid.sql` for that, or `migrations/001_init_mysql_uuid.sql` on
 MySQL, and pair it with the matching schema: the kit passes your id to the driver as a
 query argument, so the Go type and the column type have to agree. The MySQL variant uses
-`char(36)`, because `uuid.UUID` hands the driver its text form.
+`char(36)`, because a uuid reaches the driver in its text form.
+
+Both uuid types work. `github.com/google/uuid` hands the driver its text through
+`driver.Valuer`. The standard library's `uuid.UUID` (Go 1.27) has no `Value` method, so
+the store sends its `String()` itself. Any other id type goes to the driver unchanged and
+the driver decides: pgx takes a `[16]byte` as a uuid, lib/pq and go-sql-driver/mysql
+refuse it, and a refusal is a denial. Your own writes to `grantz_user_roles` on MySQL pass
+`id.String()` for the standard library's type, because go-sql-driver/mysql refuses it as
+an argument.
 
 The constraint is `comparable`, because the cache keys on the id. `int64`, `string` and
-`uuid.UUID` (which is `[16]byte`, and implements `driver.Valuer`) all qualify. A `[]byte`
-id does not, and has to be wrapped in an array type first.
+either `uuid.UUID` (both are `[16]byte`) qualify. A `[]byte` id does not: wrap it in an
+array type first, and give that type a `Value` method unless your driver is pgx.
 
 ## Field restrictions
 
@@ -367,6 +377,15 @@ one, never two.
 
 They define the same five tables with the same columns in the same order, and a test
 fails if they drift apart in anything but the type of the user id.
+
+**Changed in v0.5.0.** On Postgres, time is `timestamptz`, strings are `text` and
+`grantz_roles.id` is an identity column. On MySQL, `created_at` defaults to
+`UTC_TIMESTAMP()`, because `CURRENT_TIMESTAMP` is the session's local time. Every foreign
+key column has an index now. Three indexes are gone: one no query used, and two that
+repeated the primary key's leading column. Column names and
+order did not change, so the store reads a database built from an earlier file exactly as
+before. Nothing here migrates that database: each file's header lists the changes and
+what a re-run does, and a project that wants the new shape writes its own migration.
 
 | Table                     | Holds                                           |
 | ------------------------- | ----------------------------------------------- |

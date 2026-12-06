@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"uuid"
 
 	"github.com/mstgnz/grantz"
 )
@@ -43,8 +44,11 @@ func New(db *sql.DB) *Store { return NewOf[int64](db) }
 // NewOf returns a Postgres Store for any other user id type, e.g. NewOf[uuid.UUID](db)
 // against migrations/001_init_postgres_uuid.sql.
 //
-// T is handed to the driver as a query argument, so it has to be something database/sql
-// accepts: a base type, or a type implementing driver.Valuer. uuid.UUID does.
+// T reaches the driver as a query argument unchanged, except the standard library's
+// uuid.UUID, which the store sends as its text form. A base type and a driver.Valuer such
+// as github.com/google/uuid's UUID bind on every driver; another type binds where the
+// driver takes it (pgx takes a [16]byte as a uuid), and where it does not, the query
+// fails and the authorizer reads the failure as a denial.
 func NewOf[T comparable](db *sql.DB) *StoreOf[T] {
 	return &StoreOf[T]{db: db, dialect: postgresDialect}
 }
@@ -58,7 +62,8 @@ func NewMySQL(db *sql.DB) *Store { return NewMySQLOf[int64](db) }
 
 // NewMySQLOf is NewMySQL for a user id type other than int64, e.g.
 // NewMySQLOf[uuid.UUID](db) against migrations/001_init_mysql_uuid.sql, where the column
-// is char(36) because uuid.UUID hands the driver its string form.
+// is char(36) because both uuid types reach the driver as their text form. T follows the
+// same rule as in NewOf.
 func NewMySQLOf[T comparable](db *sql.DB) *StoreOf[T] {
 	return &StoreOf[T]{db: db, dialect: mysqlDialect}
 }
@@ -73,11 +78,13 @@ func NewMySQLOf[T comparable](db *sql.DB) *StoreOf[T] {
 // how an administrator suspends access, and it has to take effect without every caller
 // remembering to check.
 func (s *StoreOf[T]) LoadUserGrants(ctx context.Context, userID T) ([]grantz.Grant, error) {
+	arg := userIDArg(userID)
+
 	// The same id fills every placeholder. Postgres reuses $1 and wants it once, MySQL
 	// spells both halves of the union with ? and wants it twice; the dialect says which.
 	args := make([]any, s.dialect.userIDArgs)
 	for i := range args {
-		args[i] = userID
+		args[i] = arg
 	}
 
 	rows, err := s.db.QueryContext(ctx, s.dialect.loadGrants, args...)
@@ -120,6 +127,15 @@ func (s *StoreOf[T]) LoadUserGrants(ctx context.Context, userID T) ([]grantz.Gra
 		return nil, fmt.Errorf("grantz/sqlstore: iterate grants: %w", err)
 	}
 	return grants, nil
+}
+
+// userIDArg sends the standard library's uuid.UUID as its text, because go-sql-driver/mysql's
+// checker has no case for it. Any other id goes through unchanged: the driver decides.
+func userIDArg[T comparable](id T) any {
+	if u, ok := any(id).(uuid.UUID); ok {
+		return u.String()
+	}
+	return id
 }
 
 // SyncPermissions upserts the declared catalogue and reports keys the database still has

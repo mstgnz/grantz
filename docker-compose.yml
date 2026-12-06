@@ -55,7 +55,7 @@ services:
   # file that exists to look complete.
   demo:
     profiles: ["demo"]
-    image: golang:1.24-alpine
+    image: golang:1.27-alpine
     working_dir: /src
     volumes:
       - .:/src:ro

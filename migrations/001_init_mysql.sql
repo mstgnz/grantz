@@ -23,12 +23,29 @@
 -- with no foreign key, because the host application decides what a user is and where it
 -- lives. Add the FK yourself if your users table can support it.
 --
+-- Changed in v0.5.0. Every table here is IF NOT EXISTS, so re-running this file changes
+-- nothing in a database built from an earlier version. The store's queries are the same
+-- on both shapes; a project that wants the new one writes its own migration:
+--
+--   * created_at defaults to UTC_TIMESTAMP() instead of CURRENT_TIMESTAMP, which is the
+--     session's local time. Rows written before keep that local time.
+--   * Dropped grantz_permissions_resource_idx, which no query used, and the user_id
+--     indexes that repeated the primary key's leading column.
+--
 -- What differs from the Postgres file, and why:
 --
 --   * jsonb          -> json. Same storage decision, MySQL's spelling.
---   * serial         -> int AUTO_INCREMENT. Not MySQL's SERIAL, which is a bigint unsigned.
---   * timestamp      -> datetime. MySQL's timestamp stops in 2038 and shifts with the
---                       session time zone; datetime does neither.
+--   * identity       -> int AUTO_INCREMENT. Not MySQL's SERIAL, which is a bigint unsigned.
+--   * timestamptz    -> datetime, written as UTC. MySQL has no zoned type: its timestamp
+--                       converts through the session time zone and stops on 2038-01-19,
+--                       and datetime stores the wall clock it is given. So the default is
+--                       UTC_TIMESTAMP(), never CURRENT_TIMESTAMP or NOW(), which are the
+--                       session's local time, and an application writing updated_at
+--                       writes UTC too. An expression default needs 8.0.13, inside the
+--                       floor; binlog_format=STATEMENT logs such an insert as unsafe,
+--                       ROW (the 8.0 default) and MIXED do not.
+--   * text           -> varchar. MySQL cannot index a TEXT column without a prefix
+--                       length, and every key here is indexed; the other strings follow.
 --   * `key`          is quoted, because KEY is reserved in MySQL. The column keeps its
 --                       name so both schemas describe the same thing.
 --   * inline REFERENCES -> table-level FOREIGN KEY. MySQL PARSES a column-level REFERENCES
@@ -61,9 +78,8 @@ CREATE TABLE IF NOT EXISTS grantz_permissions (
     -- Whether field-level restrictions are meaningful for this permission. A 'delete'
     -- or a business verb like 'cancel' has no fields; a 'select' or 'update' does.
     has_fields  boolean      NOT NULL DEFAULT false,
-    created_at  datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`key`),
-    KEY grantz_permissions_resource_idx (resource)
+    created_at  datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
+    PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ---------------------------------------------------------------------------
@@ -75,7 +91,7 @@ CREATE TABLE IF NOT EXISTS grantz_roles (
     name        varchar(150) NOT NULL,
     description varchar(500),
     active      boolean      NOT NULL DEFAULT true,
-    created_at  datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at  datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     updated_at  datetime,
     PRIMARY KEY (id),
     UNIQUE KEY grantz_roles_key_uniq (`key`)
@@ -98,8 +114,10 @@ CREATE TABLE IF NOT EXISTS grantz_role_permissions (
     permission_key varchar(150) NOT NULL,
     fields         json,
     conditions     json,
-    created_at     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at     datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (role_id, permission_key),
+    -- Serves: the ON DELETE CASCADE from grantz_permissions, and "which roles hold this
+    -- permission" (WHERE permission_key = ?). The primary key leads with role_id.
     KEY grantz_role_permissions_permission_idx (permission_key),
     CONSTRAINT grantz_role_permissions_role_fk
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE,
@@ -124,9 +142,10 @@ CREATE TABLE IF NOT EXISTS grantz_user_roles (
     user_id    bigint   NOT NULL,
     role_id    int      NOT NULL,
     scope      json,
-    created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at datetime NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (user_id, role_id),
-    KEY grantz_user_roles_user_idx (user_id),
+    -- Serves: the ON DELETE CASCADE from grantz_roles, and "who holds this role"
+    -- (WHERE role_id = ?). LoadUserGrants reads by user_id, which the primary key leads.
     KEY grantz_user_roles_role_idx (role_id),
     CONSTRAINT grantz_user_roles_role_fk
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE
@@ -145,9 +164,10 @@ CREATE TABLE IF NOT EXISTS grantz_user_permissions (
     permission_key varchar(150) NOT NULL,
     effect         varchar(10)  NOT NULL,
     fields         json,
-    created_at     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at     datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (user_id, permission_key),
-    KEY grantz_user_permissions_user_idx (user_id),
+    -- Serves: the ON DELETE CASCADE from grantz_permissions, and "who has an exception
+    -- for this permission" (WHERE permission_key = ?). LoadUserGrants reads by user_id.
     KEY grantz_user_permissions_permission_idx (permission_key),
     CONSTRAINT grantz_user_permissions_effect_chk CHECK (effect IN ('allow', 'deny')),
     CONSTRAINT grantz_user_permissions_permission_fk

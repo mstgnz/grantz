@@ -17,10 +17,13 @@
 -- sqlstore.NewMySQLOf[uuid.UUID](db). MySQL 8.0.19 is the floor, for the row-alias upsert
 -- the store's Sync uses.
 --
--- char(36) rather than binary(16), because google/uuid's driver.Valuer hands the driver
--- the 36-character text form. A binary column would need a wrapper type on the Go side,
--- and the kit would be dictating how your application spells its ids. A text uuid column
--- and a Go string are the same file again with varchar in place of char.
+-- char(36) rather than binary(16), because both uuid types reach the driver as the
+-- 36-character text form: google/uuid through its driver.Valuer, the standard library's
+-- uuid (Go 1.27) because the store sends its String(). Your own writes to the user tables
+-- pass id.String() for the standard library's type, because go-sql-driver/mysql refuses
+-- it as an argument. A binary column would need a wrapper type on the Go side, and the
+-- kit would be dictating how your application spells its ids. A text uuid column and a Go string are the same file again with varchar in
+-- place of char.
 --
 -- Every table is prefixed so the kit can be dropped into a database that already has
 -- its own users, roles or permissions tables without colliding.
@@ -29,7 +32,17 @@
 -- the host application decides what a user is and where it lives. Add the FK yourself if
 -- your users table can support it.
 --
--- See 001_init_mysql.sql for the full list of what differs from the Postgres schema.
+-- Changed in v0.5.0. Every table here is IF NOT EXISTS, so re-running this file changes
+-- nothing in a database built from an earlier version. The store's queries are the same
+-- on both shapes; a project that wants the new one writes its own migration:
+--
+--   * created_at defaults to UTC_TIMESTAMP() instead of CURRENT_TIMESTAMP, which is the
+--     session's local time. Rows written before keep that local time.
+--   * Dropped grantz_permissions_resource_idx, which no query used, and the user_id
+--     indexes that repeated the primary key's leading column.
+--
+-- See 001_init_mysql.sql for the full list of what differs from the Postgres schema,
+-- including why time is datetime written as UTC.
 
 -- ---------------------------------------------------------------------------
 -- 1. Permission catalogue.
@@ -52,9 +65,8 @@ CREATE TABLE IF NOT EXISTS grantz_permissions (
     -- Whether field-level restrictions are meaningful for this permission. A 'delete'
     -- or a business verb like 'cancel' has no fields; a 'select' or 'update' does.
     has_fields  boolean      NOT NULL DEFAULT false,
-    created_at  datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`key`),
-    KEY grantz_permissions_resource_idx (resource)
+    created_at  datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
+    PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ---------------------------------------------------------------------------
@@ -66,7 +78,7 @@ CREATE TABLE IF NOT EXISTS grantz_roles (
     name        varchar(150) NOT NULL,
     description varchar(500),
     active      boolean      NOT NULL DEFAULT true,
-    created_at  datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at  datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     updated_at  datetime,
     PRIMARY KEY (id),
     UNIQUE KEY grantz_roles_key_uniq (`key`)
@@ -89,8 +101,10 @@ CREATE TABLE IF NOT EXISTS grantz_role_permissions (
     permission_key varchar(150) NOT NULL,
     fields         json,
     conditions     json,
-    created_at     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at     datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (role_id, permission_key),
+    -- Serves: the ON DELETE CASCADE from grantz_permissions, and "which roles hold this
+    -- permission" (WHERE permission_key = ?). The primary key leads with role_id.
     KEY grantz_role_permissions_permission_idx (permission_key),
     CONSTRAINT grantz_role_permissions_role_fk
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE,
@@ -115,9 +129,10 @@ CREATE TABLE IF NOT EXISTS grantz_user_roles (
     user_id    char(36) NOT NULL,
     role_id    int      NOT NULL,
     scope      json,
-    created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at datetime NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (user_id, role_id),
-    KEY grantz_user_roles_user_idx (user_id),
+    -- Serves: the ON DELETE CASCADE from grantz_roles, and "who holds this role"
+    -- (WHERE role_id = ?). LoadUserGrants reads by user_id, which the primary key leads.
     KEY grantz_user_roles_role_idx (role_id),
     CONSTRAINT grantz_user_roles_role_fk
         FOREIGN KEY (role_id) REFERENCES grantz_roles (id) ON DELETE CASCADE
@@ -136,9 +151,10 @@ CREATE TABLE IF NOT EXISTS grantz_user_permissions (
     permission_key varchar(150) NOT NULL,
     effect         varchar(10)  NOT NULL,
     fields         json,
-    created_at     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at     datetime     NOT NULL DEFAULT (UTC_TIMESTAMP()),
     PRIMARY KEY (user_id, permission_key),
-    KEY grantz_user_permissions_user_idx (user_id),
+    -- Serves: the ON DELETE CASCADE from grantz_permissions, and "who has an exception
+    -- for this permission" (WHERE permission_key = ?). LoadUserGrants reads by user_id.
     KEY grantz_user_permissions_permission_idx (permission_key),
     CONSTRAINT grantz_user_permissions_effect_chk CHECK (effect IN ('allow', 'deny')),
     CONSTRAINT grantz_user_permissions_permission_fk
