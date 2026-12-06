@@ -16,7 +16,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/lib/pq v1.12.3
-	github.com/mstgnz/grantz v0.5.0
+	github.com/mstgnz/grantz v0.6.0
 )
 
 require (
