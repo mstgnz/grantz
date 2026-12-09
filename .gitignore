@@ -30,3 +30,7 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Local agent configuration: kept on disk, never committed in this public repository
+CLAUDE.md
+.claude/
